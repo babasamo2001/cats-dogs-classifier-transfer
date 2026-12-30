@@ -1,151 +1,225 @@
 import io
 import os
-import time
+import tarfile
+import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-import numpy as np
-import tensorflow as tf
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+import boto3
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
 from mangum import Mangum
-from PIL import Image
-
-from inference import predict_image
-from src.utils import setup_logger
+from PIL import Image, UnidentifiedImageError
+import tensorflow as tf
 
 BASE_DIR = Path(__file__).resolve().parent
-LOCAL_MODEL_DIR = Path(os.getenv("MODEL_DIR", BASE_DIR / "models" / "best_model_savedmodel"))
-LOG_DIR = Path(os.getenv("LOG_DIR", "/tmp" if os.path.isdir("/tmp") and os.name != "nt" else BASE_DIR / "logs"))
-LOG_DIR.mkdir(parents=True, exist_ok=True)
+TEMPLATES_DIR = BASE_DIR / "templates"
+STATIC_DIR = BASE_DIR / "static"
 
-request_count = 0
-
-logger = setup_logger("app", str(LOG_DIR / "app.log"))
-infer_logger = setup_logger("inference", str(LOG_DIR / "inference.log"))
-
-model: Any = None
-model_load_error: str | None = None
+IS_LAMBDA = bool(os.getenv("AWS_LAMBDA_FUNCTION_NAME"))
+RUNTIME_BASE = Path("/tmp") if IS_LAMBDA else BASE_DIR
 
 
-def resolve_saved_model_dir() -> Path:
-    """Support either models/best_model_savedmodel/ or saved_model.pb directly inside models/."""
+def _resolve_model_dir() -> Path:
+    configured = os.getenv("MODEL_DIR")
+    if configured and not (IS_LAMBDA and configured.startswith(("C:/", "C:\\"))):
+        target = Path(configured)
+    elif IS_LAMBDA:
+        target = Path("/tmp/models/best_model_savedmodel")
+    else:
+        target = RUNTIME_BASE / "models" / "best_model_savedmodel"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+def _resolve_log_dir() -> Path:
+    configured = os.getenv("LOG_DIR")
+    if configured and not (IS_LAMBDA and configured.startswith(("C:/", "C:\\"))):
+        target = Path(configured)
+    elif IS_LAMBDA:
+        target = Path("/tmp/logs")
+    else:
+        target = RUNTIME_BASE / "logs"
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
+LOCAL_MODEL_DIR = _resolve_model_dir()
+LOG_DIR = _resolve_log_dir()
+
+try:
+    from logger_utils import setup_logger
+except ImportError:
+    import logging
+
+    def setup_logger(name: str, log_file: str | None = None) -> logging.Logger:
+        log = logging.getLogger(name)
+        if not log.handlers:
+            handler = logging.StreamHandler()
+            handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+            log.addHandler(handler)
+            log.setLevel(logging.INFO)
+        return log
+
+
+if IS_LAMBDA:
+    logger = setup_logger("app", log_file=None)
+    infer_logger = setup_logger("inference", log_file=None)
+else:
+    logger = setup_logger("app", str(LOG_DIR / "app.log"))
+    infer_logger = setup_logger("inference", str(LOG_DIR / "inference.log"))
+
+# Import inference helper after env/dir guards so import-time side effects stay controlled.
+from inference import predict_image  # noqa: E402
+
+MODEL_BUCKET = os.getenv("MODEL_S3_BUCKET", "")
+MODEL_S3_KEY = os.getenv("MODEL_S3_KEY", "")
+MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024
+
+_model: Any = None
+
+
+def _find_saved_model_dir() -> Path | None:
     if (LOCAL_MODEL_DIR / "saved_model.pb").exists():
         return LOCAL_MODEL_DIR
-    fallback = BASE_DIR / "models"
-    if (fallback / "saved_model.pb").exists():
-        return fallback
-    return LOCAL_MODEL_DIR
+    for candidate in LOCAL_MODEL_DIR.rglob("saved_model.pb"):
+        return candidate.parent
+    return None
 
 
-def load_local_model() -> Any:
-    global model, model_load_error
-    if model is not None:
-        return model
+def _download_model_from_s3() -> Path:
+    existing = _find_saved_model_dir()
+    if existing is not None:
+        return existing
 
-    model_dir = resolve_saved_model_dir()
-    if not (model_dir / "saved_model.pb").exists():
-        model_load_error = f"saved_model.pb not found under {model_dir}"
-        logger.error(model_load_error)
-        raise FileNotFoundError(model_load_error)
+    if not MODEL_BUCKET or not MODEL_S3_KEY:
+        raise RuntimeError("MODEL_S3_BUCKET and MODEL_S3_KEY must be set when local model is absent.")
 
-    tf.keras.backend.clear_session()
-    logger.info(f"Loading SavedModel via TFSMLayer from: {model_dir}")
-    loaded = tf.keras.layers.TFSMLayer(str(model_dir), call_endpoint="serving_default")
-    model = loaded
-    model_load_error = None
-    logger.info("SavedModel loaded successfully.")
-    return model
+    region = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION") or "eu-west-1"
+    s3 = boto3.client("s3", region_name=region)
+
+    archive_path = Path("/tmp/model_archive")
+    archive_path.parent.mkdir(parents=True, exist_ok=True)
+    logger.info("Downloading s3://%s/%s to %s", MODEL_BUCKET, MODEL_S3_KEY, archive_path)
+    s3.download_file(MODEL_BUCKET, MODEL_S3_KEY, str(archive_path))
+
+    if zipfile.is_zipfile(archive_path):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            zf.extractall(LOCAL_MODEL_DIR)
+    elif tarfile.is_tarfile(archive_path):
+        with tarfile.open(archive_path, "r:*") as tf_archive:
+            tf_archive.extractall(LOCAL_MODEL_DIR)
+
+    resolved = _find_saved_model_dir()
+    if resolved is None:
+        raise RuntimeError(f"saved_model.pb not found under {LOCAL_MODEL_DIR} after extraction.")
+    return resolved
+
+
+def _load_saved_model(model_path: Path) -> Any:
+    # Prefer Keras 3 TFSMLayer when available so it matches inference.py's calling convention.
+    keras_layer_cls = getattr(getattr(tf.keras, "layers", None), "TFSMLayer", None)
+    if keras_layer_cls is not None:
+        endpoint = "serving_default"
+        return keras_layer_cls(str(model_path), call_endpoint=endpoint)
+    return tf.saved_model.load(str(model_path))
+
+
+def get_model() -> Any:
+    global _model
+    if _model is None:
+        model_path = _download_model_from_s3()
+        logger.info("Loading TensorFlow model from %s", model_path)
+        _model = _load_saved_model(model_path)
+    return _model
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
-    try:
-        load_local_model()
-    except Exception as exc:
-        logger.error(f"Startup model load failed: {exc}")
+async def lifespan(_: FastAPI):
     yield
-    logger.info("Shutting down app...")
 
 
-app = FastAPI(lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=str(BASE_DIR / "static")), name="static")
+app = FastAPI(title="Cats vs Dogs Classifier", lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
+
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
 
 @app.get("/", response_class=HTMLResponse)
-def home():
-    index_path = BASE_DIR / "templates" / "index.html"
-    return index_path.read_text(encoding="utf-8")
+def root(request: Request):
+    index_file = TEMPLATES_DIR / "index.html"
+    if not index_file.exists():
+        raise HTTPException(status_code=404, detail="templates/index.html not found.")
+    return templates.TemplateResponse(request=request, name="index.html")
 
 
 @app.get("/health")
-def health():
-    model_dir = resolve_saved_model_dir()
+def health() -> dict[str, str]:
+    model_ready = _find_saved_model_dir() is not None or _model is not None
     return {
-        "status": "ok" if model is not None else "degraded",
-        "service": "image-classifier-transfer",
-        "model_loaded": model is not None,
-        "model_path": str(model_dir),
-        "model_load_error": model_load_error,
-        "timestamp": time.time(),
+        "status": "ok",
+        "model_loaded": str(model_ready).lower(),
+        "log_dir": str(LOG_DIR),
     }
 
 
 @app.post("/predict")
-async def predict(file: UploadFile = File(...)):
+async def predict(
+    request: Request,
+    file: UploadFile | None = File(default=None),
+    image: UploadFile | None = File(default=None),
+) -> JSONResponse:
+    upload = file or image
+    if upload is None:
+        raise HTTPException(status_code=422, detail="Provide an image in multipart field 'file' or 'image'.")
+
+    if upload.content_type and not upload.content_type.startswith("image/"):
+        raise HTTPException(status_code=400, detail=f"Expected image/* content type, got {upload.content_type}.")
+
+    raw_bytes = await upload.read()
+    if not raw_bytes:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw_bytes) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f"File exceeds {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit.")
+
     try:
-        loaded_model = load_local_model()
-        raw_bytes = await file.read()
-        if not raw_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            rgb_image = img.convert("RGB").copy()
+    except UnidentifiedImageError as exc:
+        raise HTTPException(status_code=400, detail="Unsupported or corrupted image file.") from exc
 
-        image = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
-        result = predict_image(image, loaded_model)
-
-        if not isinstance(result, dict) or result.get("class") in (None, "NA", ""):
-            raise RuntimeError(f"Invalid prediction output from predict_image: {result}")
-
-        confidence = float(result.get("confidence", 0.0))
-        if np.isnan(confidence):
-            raise RuntimeError("Model returned NaN confidence.")
-
-        payload = {
-            "class": str(result["class"]),
-            "confidence": confidence,
-        }
-        infer_logger.info(f"{payload['class']} | {payload['confidence']:.4f}")
-        return payload
+    try:
+        model = get_model()
+        result = predict_image(rgb_image, model)
     except HTTPException:
         raise
-    except Exception as e:
-        logger.error(f"/predict failed: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception as exc:
+        logger.exception("Prediction failed for request %s", request.headers.get("x-amzn-requestid", "local"))
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    predicted_class = str(result.get("class", "unknown"))
+    confidence = float(result.get("confidence", 0.0))
+    infer_logger.info("Predicted %s (confidence=%.4f, file=%s)", predicted_class, confidence, upload.filename)
+
+    return JSONResponse({
+        "prediction": predicted_class,
+        "class": predicted_class,
+        "confidence": round(confidence, 4),
+        "filename": upload.filename,
+    })
 
 
-@app.get("/model-info")
-def model_info():
-    loaded_model = load_local_model()
-    model_dir = resolve_saved_model_dir()
-    try:
-        total_params = int(sum(tf.size(v).numpy() for v in loaded_model.trainable_weights))
-    except Exception:
-        total_params = "Unavailable"
-
-    return {
-        "model_path": str(model_dir),
-        "input_shape": str(getattr(loaded_model, "input_shape", "Dynamic")),
-        "output_shape": str(getattr(loaded_model, "output_shape", "Dynamic")),
-        "total_params": total_params,
-    }
-
-
-@app.get("/request-count")
-def request_count_endpoint():
-    global request_count
-    request_count += 1
-    return {"total_requests_to_this_endpoint": request_count}
-
-
-handler = Mangum(app, lifespan="auto")
+handler = Mangum(app, lifespan="off")
