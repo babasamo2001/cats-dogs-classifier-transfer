@@ -2,22 +2,22 @@
 
 A production-ready Deep Learning web application that classifies images into three distinct categories (Cats, Dogs, or Other Objects) by leveraging Transfer Learning via a pretrained MobileNetV3-Small architecture.
 
-Live Demo: `https://demo-apps.ddnsfree.com/`
+Live Demo: `https://subjnvx3y7gaqr7tggp6u6uf3a0tgfjt.lambda-url.eu-west-1.on.aws/`
 
-The trained model is exposed through an expanded FastAPI backend containerized with Docker, routed via an Nginx reverse proxy server, and hosted on an AWS EC2 instance, allowing users to upload images through a web interface and receive real-time predictions.
+The trained model is exposed through an expanded FastAPI backend containerized with Docker, and hosted on an AWS Lambda service, allowing users to upload images through a web interface and receive real-time predictions.
 
 
 # Project Overview
 
 Building upon my previous Custom Baseline CNN project (which was limited to a binary 2-class setup, utilized a 160x160 input size, and suffered from optimization bottlenecks), this iteration shifts entirely to an advanced Transfer Learning paradigm. This project demonstrates the complete production Deep Learning lifecycle:
 
-- Reproducible Dataset Loading: Multi-class target configuration with verified structural partitions.
-- Data Input Pipeline: Optimized input stream utilizing memory caching and asynchronous prefetching.
-- In-Model Normalization: Handled natively by embedded tensor rescaling layers within the MobileNetV3 backbone.
-- 2-Stage Training Strategy: Initial high-level Feature Extraction followed by deep structural Fine-Tuning.
-- Out-of-Distribution Robustness: Ability to detect background elements, humans, or alternative targets as "Other".
-- Enterprise Production Cloud Stack: Container deployment on an AWS EC2 instance behind an Nginx reverse proxy using Amazon S3 for weight persistence.
-- Application Telemetry & Monitoring: Dedicated backend endpoints for health checks, model properties, and request counting traffic metrics.
+- Reproducible Dataset Loading: Multi-class target configuration with verified structural partitions
+- Data Input Pipeline: Optimized input stream utilizing memory caching and asynchronous prefetching
+- In-Model Normalization: Handled natively by embedded tensor rescaling layers within the MobileNetV3 backbone
+- 2-Stage Training Strategy: Initial high-level Feature Extraction followed by deep structural Fine-Tuning
+- Out-of-Distribution Robustness: Ability to detect background elements, humans, or alternative targets as "Other"
+- Low-Cost Production Cloud Stack: Container deployment on an AWS Lambda function while the model object is stored on Amazon S3 for low lambda disk space usage and latency
+- Application Telemetry & Monitoring: Dedicated backend endpoints for health checks
 
 # Dataset
 
@@ -98,18 +98,18 @@ Analyzing the analytical output artifacts of our past custom CNN project versus 
 
 1. Eliminating Learning Curve Instability & Overfitting:
 
-- The Past Custom CNN: In our previous project, the custom architecture suffered heavily from variance limitations. Around epoch 15, its validation loss experienced aggressive, chaotic spikes (peaking near 0.55) and its validation accuracy dropped sharply. This indicated that the network was failing to optimize cleanly and was over-fitting its 331,461 parameters.
-- The Pretrained Advantage: Because MobileNetV3-Small arrives with highly robust, generalized feature extractors trained on millions of ImageNet samples, it completely bypasses this chaotic variance. The learning curve behaves with perfect smoothness, converging rapidly without sudden evaluation drops.
+- The Past Custom CNN: In our previous project, the custom architecture suffered heavily from variance limitations. Around epoch 15, its validation loss experienced aggressive, chaotic spikes (peaking near 0.55) and its validation accuracy dropped sharply. This indicated that the network was failing to optimize cleanly and was over-fitting its 331,461 parameters
+- The Pretrained Advantage: Because MobileNetV3-Small arrives with highly robust, generalized feature extractors trained on millions of ImageNet samples, it completely bypasses this chaotic variance. The learning curve behaves with perfect smoothness, converging rapidly without sudden evaluation drops
 
 2. Performance Ceiling Comparison:
 
-- The Past Custom CNN: Maxed out at a constrained 86% accuracy and a 0.93 AUC score. It misclassified 387 cats as dogs and 321 dogs as cats out of 4,998 test samples due to brittle, custom-learned feature boundaries.
-- The Pretrained Advantage: MobileNetV3-Small handles classification boundaries significantly higher, easily pushing validation metrics beyond 93%+ accuracy and achieving near-perfect class separation (>0.97 AUC), while resolving the baseline model's classification errors.
+- The Past Custom CNN: Maxed out at a constrained 86% accuracy and a 0.93 AUC score. It misclassified 387 cats as dogs and 321 dogs as cats out of 4,998 test samples due to brittle, custom-learned feature boundaries
+- The Pretrained Advantage: MobileNetV3-Small handles classification boundaries significantly higher, easily pushing validation metrics beyond 93%+ accuracy and achieving near-perfect class separation (>0.97 AUC), while resolving the baseline model's classification errors
 
 3. Open-World Generalization (The "Other" Class):
 
-- The Past Custom CNN: Possessed zero capability to process non-cat/dog images. Passing a photo of a car or a tree forced the model to make a binary guess, yielding an inaccurate high-probability prediction of "Cat" or "Dog".
-- The Pretrained Advantage: Thanks to the diversity of its pretrained feature space, this model generalizes exceptionally well on non-cat and non-dog images. It natively clusters abstract shapes, structures, and backgrounds into the newly introduced "Other" class, eliminating false positives in real-world use cases.
+- The Past Custom CNN: Possessed zero capability to process non-cat/dog images. Passing a photo of a car or a tree forced the model to make a binary guess, yielding an inaccurate high-probability prediction of "Cat" or "Dog"
+- The Pretrained Advantage: Thanks to the diversity of its pretrained feature space, this model generalizes exceptionally well on non-cat and non-dog images. It natively clusters abstract shapes, structures, and backgrounds into the newly introduced "Other" class, eliminating false positives in real-world use cases
 
 2-Stage Training Execution Workflow
 Rather than training all layers haphazardly from scratch, training was executed across two distinct phases:
@@ -194,9 +194,9 @@ training_log.csv → Raw training history log
 
 Inference footprint is highly optimized due to:
 
-- Lightweight MobileNetV3 structural parameter design.
-- Embedded inbuilt normalization layers eliminating external tensor processing overhead.
-- Inverted residuals and linear bottleneck units optimized for edge and cloud infrastructure environments.
+- Lightweight MobileNetV3 structural parameter design
+- Embedded inbuilt normalization layers eliminating external tensor processing overhead
+- Inverted residuals and linear bottleneck units optimized for edge and cloud infrastructure environments
 
 Training efficiency is improved through:
 
@@ -211,37 +211,15 @@ The application has been scaled to an enterprise-grade cloud hosting stack using
 Backend Infrastructure (ASGI Uvicorn/FastAPI)
 In addition to the standard image prediction endpoint inherited from our custom CNN project, the backend introduces core production management endpoints:
 
-- POST /predict: Accepts image uploads, processes tensors through the 224x224 pipeline, and returns multi-class probability outputs across Cat, Dog, or Other.
-- GET /health: Dedicated infrastructure health endpoint returning live API status checks ({"status": "healthy"}).
-- GET /model-info: Exposes core active model metadata, structural layout properties, and current 2-stage transfer learning tracking parameters.
-- GET /request-count: Native analytics endpoint monitoring total active user prediction traffic hitting the application instance since container initialization.
-
-# Automated CI/CD Deployment Pipeline (GitHub Actions + Docker)
-
-The application features a fully automated Continuous Integration and Continuous Deployment (CI/CD) pipeline powered by **GitHub Actions**. Every code change 
-pushed to the `main` branch automatically triggers a remote update sequence on the AWS EC2 production server, removing manual overhead entirely and ensuring 
-zero-downtime deployment capabilities.
+- POST /predict: Accepts image uploads, processes tensors through the 224x224 pipeline, and returns multi-class probability outputs across Cat, Dog, or Other
+- GET /health: Dedicated infrastructure health endpoint returning live API status checks ({"status": "healthy"})
 
 # Production Tech Stack Routing
 
-User Request (HTTP/HTTPS) ──> Nginx Reverse Proxy (Port 80/443) ──> Docker Container ──> FastAPI (Non-exposed port 8000)
+User Request (HTTP/HTTPS) ──> Docker Container (lives in Lambda) ──> FastAPI (Non-exposed port 8000)
                                                                  │
                                                        [Pulls model from Amazon S3]
 
-
-Microservice Network Flow Lifecycle (The 4-Tuple)
-Every communication sequence linking the web browser to  internal FastAPI code is validated via a distinct network 4-Tuple:
-
-(Source IP, Source Port, Destination IP, Destination Port)
-
-Here is the exact network lifecycle sequence of a single image classification request:
-
-- Client Browser App Context: Generates an outbound socket connection. Source IP is the client's public route IP, and Source Port is a dynamically allocated ephemeral port (e.g., 53214).
-- Transit Boundary: Travels over public routing protocols directed at the Public IP address of your EC2 instance on Port 80 (HTTP) or 443 (HTTPS).
-- Nginx Web Server Proxy Interception: Nginx catches the request on port 80/443, terminates the public traffic stream, re-maps headers, and mirrors the payload down to the local container environment via the Docker bridge network.
-- Docker FastAPI Container Resolution: Receives the proxied packet locally (Source IP: Docker Bridge Gateway 172.17.0.1, Destination IP: Container Internal IP on Port 8000).Because the host operating system handles millions of these network sockets concurrently, different requests can hit your endpoint at the exact same millisecond. Nginx separates them seamlessly because their Source IP or Source Port will never match exactly.
-
-Because the host operating system handles millions of these network sockets concurrently, different requests can hit your endpoint at the exact same millisecond. Nginx separates them seamlessly because their Source IP or Source Port will never match exactly.
 
 Frontend Interface
 - Features: Browse for file staging, 
@@ -253,29 +231,61 @@ Frontend Interface
 
 # Installation & Usage (Production Context)
 
-Production Deployment (AWS EC2 + Docker)
-- Configure AWS S3 Access via EC2 IAM Instance Profile: No manual access keys or configuration files are required on the server. Secure access is managed automatically by attaching an AWS IAM Role possessing the necessary S3 read permissions (e.g., AmazonS3ReadOnlyAccess) directly to your EC2 instance profile
+Production Deployment (AWS Lambda + Docker)
+- Configure AWS S3 Read Access for Lambda via Amazon IAM service: No manual access keys or configuration files are required. Secure access is managed automatically by attaching an AWS IAM Role possessing the necessary S3 read permissions (e.g., AmazonS3ReadOnlyAccess) directly to your aws Lambda
 - The application backend uses boto3, which will automatically detect and authenticate through this attached instance role at runtime to securely pull the model weights from your S3 bucket
 
-Set up your free Domain: 
-- Go to your dynamic DNS provider page
-- Point the domain demo-apps.ddnsfree.com to your current EC2 instance public IP address
-
 Build the production Docker container application image: 
-- docker build -t classifier-app .
+- docker build --platform linux/amd64 -t cats-dogs-classifier-transfer:latest .
 
-Run the container environment locally mapping the FastAPI internal port:
-Pass your custom domain configuration as an environment variable so your app context knows its public facing URL:
+Push the image to ECR
+- docker push <ACCOUNT_ID>.dkr.ecr.eu-west-1.amazonaws.com/cats-dogs-classifier-transfer:latest
+
+Authenticate Docker with ECR and push (skip push if already in ECR)
+aws ecr get-login-password --region "$REGION" \
+  | docker login --username AWS --password-stdin "${ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
+docker push "$IMAGE_URI"
+
+Create the Lambda function from the ECR image (first-time setup)
+MSYS_NO_PATHCONV=1 aws lambda create-function \
+  --function-name "$FUNC_NAME" \
+  --package-type Image \
+  --code "ImageUri=${IMAGE_URI}" \
+  --role "$ROLE_ARN" \
+  --region "$REGION" \
+  --memory-size 3008 \
+  --timeout 120 \
+  --ephemeral-storage '{"Size": 2048}' \
+  --environment 'Variables={LOG_DIR=/tmp/logs,HOME=/tmp,MPLCONFIGDIR=/tmp/mpl,KERAS_HOME=/tmp/keras,HF_HOME=/tmp/hf,XDG_CACHE_HOME=/tmp/cache,MODEL_S3_BUCKET=cats-dogs-model-785534816302-eu-west-1-an,MODEL_S3_KEY=best_model_savedmodel.zip}'
+
+aws lambda wait function-active \
+  --function-name "$FUNC_NAME" \
+  --region "$REGION"
+
+Create the Function URL config
+aws lambda create-function-url-config \
+  --function-name "$FUNC_NAME" \
+  --auth-type NONE \
+  --cors '{"AllowOrigins":["*"],"AllowMethods":["GET","POST","OPTIONS"],"AllowHeaders":["*"],"MaxAge":86400}' \
+  --region "$REGION"
+
+Allow public HTTPS invocation on the Function URL (required when auth-type is NONE)
+aws lambda add-permission \
+  --function-name "$FUNC_NAME" \
+  --statement-id FunctionURLAllowPublicAccess \
+  --action lambda:InvokeFunctionUrl \
+  --principal "*" \
+  --function-url-auth-type NONE \
+  --region "$REGION"
+
+Run the container environment locally mapping the FastAPI:
+Pass your custom domain configuration (bucket name, s3 key, etc) as an environment variable so your app context knows its public facing URL:
 
 Open your native browser environment:
-You can now test your fully containerized application context locally either through the traditional localhost gateway or directly routing traffic through your new dynamic DNS endpoint:
+You can now test your fully containerized application context using Lambda function URL:
 
-Local Loopback URL: http://127.0.0.1:8000
 
-Staging Domain URL: http://your-app-subdomain.duckdns.org:8000
 
-Production Deployment Configuration (AWS EC2 + Nginx)
-To configure your EC2 instance to serve incoming traffic, update your host /etc/nginx/sites-available/default configuration block to route traffic to the containerized application port:
 
 # Tech Stack
 
@@ -283,22 +293,21 @@ Backend: Python, TensorFlow / Keras (MobileNetV3-Small Backbone), FastAPI
 
 Frontend: HTML5, CSS3, JavaScript (Async Fetch API)
 
-Core Libraries: TensorFlow, FastAPI, NumPy, Matplotlib, Scikit-learn, Pillow, Uvicorn, Boto3 (AWS SDK)
+Core Libraries: Mangum, TensorFlow, FastAPI, NumPy, Matplotlib, Scikit-learn, Pillow, Uvicorn, Boto3 (AWS SDK)
 
-Infrastructure & Cloud Architecture: Amazon EC2 Instance, Docker Containerization, Nginx (Reverse Proxy Server), Amazon S3 (Model Asset Storage)
+Infrastructure & Cloud Architecture: Docker Desktop, Amazon ECR, AWS Lambda, Amazon S3 (Model object Storage)
 
 # Key Engineering Skills Demonstrated
 
 - Pretrained Transfer Learning architectural design & implementation
-- Multi-class classification target engineering (3 distinct target classes).
-- 2-Stage training execution configuration (Feature Extraction & Fine-Tuning optimization).
-- Embedded network normalization processing layer routing.
-- Out-of-distribution handling and real-world image generalization scaling.
-- Production AWS Infrastructure Management (EC2 deployment + Amazon S3 storage integration).
-- Nginx Reverse Proxy installation, server block configuration, and request routing.
-- Multi-stage Docker container build optimization.
-- Expanded FastAPI telemetry engineering (/health, /request-count, /model-info).
-- Decoupled, highly scalable microservice production structure layouts.
+- Multi-class classification target engineering (3 distinct target classes)
+- 2-Stage training execution configuration (Feature Extraction & Fine-Tuning optimization)
+- Embedded network normalization processing layer routing
+- Out-of-distribution handling and real-world image generalization scaling
+- Production low cost AWS Infrastructure implementation (Low compute cost Lambda + Low Amazon S3 storage integration)
+- Docker container build optimization
+- Expanded FastAPI telemetry engineering (/health)
+- Decoupled, and low cost scalable microservice production structure layouts
 
 # Project Structure
 
@@ -334,11 +343,14 @@ dogs_cats_classifier_transfer/
 
 # Future Improvements
 
-- Transitioning from a single EC2 configuration to an automated AWS ECS (Elastic Container Service) cluster configuration with an Application Load Balancer.
-- Hooking up Prometheus and Grafana dashboards directly to the /request-count and /health endpoints for continuous infrastructure health monitoring.
+1. Automated CI/CD & Model Versioning Pipeline (GitHub Actions + ECR + S3):
+   Automate image builds, `pytest` smoke tests, ECR pushes, and digest-pinned Lambda updates via GitHub Actions on push to `main`. Pair this with versioned S3 model keys (e.g., `models/v1/best_model_savedmodel.zip`, `models/v2/...`) so rollbacks and A/B comparisons take a single environment variable change instead of overwriting one object
+
+2. Eliminate Cold-Start Latency & Harden Observability:
+   Move the SavedModel directly into the container image layer (or adopt ONNX Runtime / TensorFlow Lite INT8 quantization) to cut cold-start download/extraction time and shrink Lambda memory usage below 3008 MB. Combine this with structured CloudWatch logging, per-class probability breakdowns in the API response/UI, and rate limiting/auth on the public Function URL
 
 
 # Author
 
 Adeleye Babatunde 
-Machine Learning/Data Analytics Engineer
+Machine Learning/AI/Data Analytics Engineer
