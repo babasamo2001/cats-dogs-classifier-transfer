@@ -1,0 +1,11 @@
+fastapi==0.111.0
+mangum
+numpy==1.26.4
+boto3
+opencv-python-headless==4.9.0.80
+pillow==10.4.0
+tensorflow-cpu==2.16.2
+keras==3.4.1
+h5py==3.11.0
+optree==0.12.1
+python-multipart

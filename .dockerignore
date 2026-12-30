@@ -1,0 +1,9 @@
+models/
+data/
+notebooks/
+logs/
+assets/
+assets_custom_cnn/
+__pycache__/
+*.pyc
+.git/
